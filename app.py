@@ -95,51 +95,115 @@ elif page == "retention":
         st.warning("Select your franchise first.")
         if st.button("Go to franchise selection"): go("franchise")
     else:
-        st.write("Upload the verified previous-season squad file. The app filters it to your selected franchise.")
-        roster_file = st.file_uploader("2026 franchise squad CSV", type=["csv"], key="roster_upload")
+        st.write("Your selected franchise's 2026 squad appears as player cards. Tap a player's card checkbox to retain them; open the profile below to verify details and add scouting notes.")
+        roster_template_cols = [
+            "player_name", "team", "country", "role", "is_overseas", "retention_priority",
+            "photo_url", "date_of_birth", "batting_style", "bowling_style", "profile_url",
+            "verified_source", "source_checked_date"
+        ]
+        st.download_button(
+            "Download 2026 roster CSV template",
+            data=pd.DataFrame(columns=roster_template_cols).to_csv(index=False),
+            file_name="2026_roster_template.csv", mime="text/csv"
+        )
+        roster_file = st.file_uploader("Upload verified 2026 squads (one CSV for all 10 teams)", type=["csv"], key="roster_upload")
         if roster_file:
-            roster = pd.read_csv(roster_file)
-            needed = {"player_name","team","country","role","is_overseas"}
-            if not needed.issubset(roster.columns):
-                st.error("Roster CSV needs these columns: " + ", ".join(sorted(needed)))
-            else:
-                st.session_state.roster_df = roster
-                persist()
+            try:
+                roster = pd.read_csv(roster_file).fillna("")
+                needed = {"player_name", "team", "country", "role", "is_overseas"}
+                if not needed.issubset(roster.columns):
+                    st.error("Roster CSV needs these columns: " + ", ".join(sorted(needed)))
+                else:
+                    for col in roster_template_cols:
+                        if col not in roster.columns:
+                            roster[col] = ""
+                    st.session_state.roster_df = roster
+                    st.success(f"Loaded {len(roster)} roster records across the uploaded file.")
+            except Exception as e:
+                st.error(f"Could not read roster CSV: {e}")
+
         roster = st.session_state.get("roster_df", pd.DataFrame())
         if not roster.empty:
-            squad = roster[roster["team"].astype(str).str.upper() == st.session_state.user_team].copy()
+            squad = roster[roster["team"].astype(str).str.upper().str.strip() == st.session_state.user_team].copy()
+            squad = squad.drop_duplicates(subset=["player_name"]).reset_index(drop=True)
             if squad.empty:
-                st.warning("No players found for this franchise in the uploaded roster.")
+                st.warning("No players found for this franchise in the roster file. Check the team code.")
             else:
-                st.subheader(f"{st.session_state.user_team} — 2026 squad ({len(squad)} players)")
-                existing = set(st.session_state.retained)
-                choices = []
-                for _, p in squad.iterrows():
-                    overseas = str(p.get("is_overseas","")).strip().lower() in ("true","1","yes","y")
-                    flag = "✈️ " if overseas else "🇮🇳 "
-                    label = f"{flag}{p['player_name']} · {p.get('role','Player')} · {p.get('country','')}"
-                    choices.append((str(p["player_name"]), label))
-                names = [x[0] for x in choices]
-                defaults = [n for n in names if n in existing]
-                selected = st.multiselect("Select up to 6 players to retain", options=names,
-                    default=defaults, format_func=lambda x: dict(choices).get(x,x), max_selections=6)
-                st.session_state.retained = selected
-                cost = sum(retention_cost(i+1) for i in range(len(selected)))
+                st.subheader(f"{st.session_state.user_team} — 2026 squad · {len(squad)} players")
+                st.caption("✈️ marks an overseas player. Player cards show a photo when photo_url is supplied.")
+                selected_now = set(st.session_state.get("retained", []))
+                grid_cols = st.columns(2)
+                for idx, player in squad.iterrows():
+                    pname = str(player["player_name"]).strip()
+                    overseas = str(player.get("is_overseas", "")).strip().lower() in ("true", "1", "yes", "y")
+                    with grid_cols[idx % 2]:
+                        with st.container(border=True):
+                            photo = str(player.get("photo_url", "")).strip()
+                            if photo.startswith("http"):
+                                st.image(photo, use_container_width=True)
+                            else:
+                                st.markdown("<div style='height:110px;display:flex;align-items:center;justify-content:center;font-size:48px;background:#172554;border-radius:10px'>🏏</div>", unsafe_allow_html=True)
+                            st.markdown(f"**{'✈️ ' if overseas else ''}{pname}**")
+                            st.caption(f"{player.get('country','')} · {player.get('role','Player')}")
+                            checked = st.checkbox("Retain player", value=pname in selected_now, key=f"retain_card_{st.session_state.user_team}_{pname}")
+                            if checked:
+                                selected_now.add(pname)
+                            else:
+                                selected_now.discard(pname)
+                # Keep at most six and reflect selections from cards.
+                selected_list = [str(n) for n in squad["player_name"].tolist() if str(n) in selected_now]
+                if len(selected_list) > 6:
+                    st.error("You can retain a maximum of 6 players. Untick one player to continue.")
+                else:
+                    st.session_state.retained = selected_list
+
+                st.markdown("---")
+                st.subheader("Player profile & verification notes")
+                profile_names = squad["player_name"].astype(str).tolist()
+                profile_choice = st.selectbox("Choose a player to inspect", profile_names, key="retention_profile_choice")
+                profile = squad[squad["player_name"].astype(str) == profile_choice].iloc[0]
+                pleft, pright = st.columns([1, 2])
+                with pleft:
+                    photo = str(profile.get("photo_url", "")).strip()
+                    if photo.startswith("http"):
+                        st.image(photo, use_container_width=True)
+                    else:
+                        st.markdown("### 🏏")
+                with pright:
+                    st.markdown(f"### {'✈️ ' if str(profile.get('is_overseas','')).lower() in ('true','1','yes','y') else ''}{profile_choice}")
+                    st.write(f"**Country:** {profile.get('country','Not supplied')}")
+                    st.write(f"**Role:** {profile.get('role','Not supplied')}")
+                    st.write(f"**Date of birth:** {profile.get('date_of_birth') or 'Not supplied'}")
+                    st.write(f"**Batting style:** {profile.get('batting_style') or 'Not supplied'}")
+                    st.write(f"**Bowling style:** {profile.get('bowling_style') or 'Not supplied'}")
+                    profile_url = str(profile.get("profile_url", "")).strip()
+                    source_url = str(profile.get("verified_source", "")).strip()
+                    if profile_url.startswith("http"):
+                        st.link_button("Open player profile", profile_url)
+                    if source_url.startswith("http"):
+                        st.link_button("Open verification source", source_url)
+                    st.caption(f"Source checked: {profile.get('source_checked_date') or 'Date not supplied'}")
+                note_key = f"player_note_{st.session_state.user_team}_{profile_choice}"
+                prior_note = st.session_state.get(note_key, "")
+                note = st.text_area("Your scouting / verification notes", value=prior_note, key=f"note_input_{st.session_state.user_team}_{profile_choice}", placeholder="Record form, role fit, injury/news checks, or questions to verify…")
+                st.session_state[note_key] = note
+
+                selected_order = st.session_state.retained
+                cost = sum(retention_cost(i + 1) for i in range(len(selected_order)))
                 remaining = 130.0 - cost
-                c1,c2,c3 = st.columns(3)
-                c1.metric("Retained", f"{len(selected)} / 6")
+                c1, c2, c3 = st.columns(3)
+                c1.metric("Retained", f"{len(selected_order)} / 6")
                 c2.metric("Retention cost", money(cost))
                 c3.metric("Remaining purse", money(remaining))
-                st.metric("RTM cards", 6-len(selected))
-                if st.button("Confirm retentions and proceed", type="primary", use_container_width=True):
+                st.metric("RTM cards", 6 - len(selected_order))
+                if st.button("Confirm retentions and proceed", type="primary", use_container_width=True, disabled=len(selected_order) > 6):
                     st.session_state.purses[st.session_state.user_team] = remaining
-                    st.session_state.rtm[st.session_state.user_team] = 6-len(selected)
-                    log_event("retentions", f"{st.session_state.user_team}: {selected}")
+                    st.session_state.rtm[st.session_state.user_team] = 6 - len(selected_order)
+                    log_event("retentions", f"{st.session_state.user_team}: {selected_order}")
                     go("ai_retention")
         else:
-            st.info("No roster uploaded yet. Download the CSV template from the Auction Pool page or use the template included in the project ZIP.")
+            st.info("The player-card grid appears after you upload a verified 2026 roster CSV. The current ZIP contains a blank template, not the actual 2026 squad database; it cannot display real squads or player photos until that data is added.")
         st.caption("Retention order is based on the order selected. Costs: ₹4, ₹8, ₹12, ₹16, ₹20, ₹24 Cr.")
-
 elif page == "ai_retention":
     st.header("Page 3 — AI franchise retentions")
     st.write("Upload the same 2026 roster CSV used for your franchise. The AI will independently choose up to six players for each other franchise.")
